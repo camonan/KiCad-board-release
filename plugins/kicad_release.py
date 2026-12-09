@@ -980,6 +980,10 @@ DEFAULT_CONFIG = {
     "assembly_bom_dark": True,
     "assembly_bom_include_dnp": False,
     "ibom_extra_args": ["--no-browser", "--dark-mode", "--layer-view", "FB"],
+    # iBOM's command line does not read the settings saved from its dialog,
+    # and its DNP field defaults to blank there, so DNP parts would show up.
+    # "kicad_dnp" is KiCad's own Do-not-populate flag. Set "" to turn it off.
+    "ibom_dnp_field": "kicad_dnp",
 
     # --- 3D --------------------------------------------------------------- #
     "step_extra_args": ["--subst-models", "--no-dnp"],
@@ -1834,6 +1838,26 @@ class ReleaseRunner:
                              self.p.sch, quiet_drop=True)
         return path if (ok and os.path.isfile(path)) else None
 
+    def _dnp_missing_from_netlist(self, netlist: str) -> list:
+        """References marked DNP on the board but not in the netlist."""
+        mod = load_assembly_module()
+        if mod is None:
+            return []
+        try:
+            board_dnp = {f.ref for f in mod.parse_board(self.p.pcb).footprints
+                         if f.dnp and f.ref}
+            if not board_dnp:
+                return []
+            import xml.etree.ElementTree as ET
+            net_dnp = set()
+            for comp in ET.parse(netlist).getroot().iter("comp"):
+                for prop in comp.iter("property"):
+                    if (prop.get("name") or "").lower() == "dnp":
+                        net_dnp.add(comp.get("ref") or "")
+            return sorted(board_dnp - net_dnp)
+        except Exception:
+            return []
+
     def _ibom_help(self, py: str, script: str) -> str:
         """iBOM's own --help, so we never pass a flag an older build lacks."""
         key = (py, script)
@@ -1867,6 +1891,10 @@ class ReleaseRunner:
                 args += ["--extra-fields", ",".join(fields)]
             if "--normalize-field-case" in help_text:
                 args.append("--normalize-field-case")
+        dnp = self.cfg.get("ibom_dnp_field", "kicad_dnp")
+        if (dnp and "--dnp-field" in help_text and "--dnp-field" not in given
+                and "--use-ini" not in given):
+            args += ["--dnp-field", dnp]
         if extra_data and "--extra-data-file" not in given:
             if "--extra-data-file" in help_text:
                 args += ["--extra-data-file", extra_data]
@@ -1910,6 +1938,15 @@ class ReleaseRunner:
         extra_data = self._netlist_xml()
         if extra_data:
             self.log("      exported a netlist so iBOM can see the schematic fields")
+            missed = self._dnp_missing_from_netlist(extra_data)
+            if missed:
+                # iBOM takes DNP from the netlist when it is given one, so a
+                # part marked DNP only on the board would be fitted. The board
+                # is what gets built: let iBOM read the board instead.
+                self.log("      DNP on the board but not in the schematic: "
+                         + ", ".join(missed[:12]) + (" ..." if len(missed) > 12 else "")
+                         + " - iBOM will read fields from the board")
+                extra_data = self.p.pcb
 
         pys = [p for p in python_candidates(self.cli_exe) if os.path.isfile(p)]
         if self.cfg.get("kicad_python"):

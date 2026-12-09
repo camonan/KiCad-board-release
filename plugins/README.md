@@ -531,6 +531,7 @@ Write a starter one with `--write-config`.
   "zip_manufacturing": true,
 
   "ibom_extra_args": ["--no-browser", "--dark-mode", "--layer-view", "FB"],
+  "ibom_dnp_field": "kicad_dnp",
   "ibom_allow_in_process": true,
   "step_extra_args": ["--subst-models", "--no-dnp"],
 
