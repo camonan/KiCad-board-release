@@ -35,7 +35,7 @@ Two front ends, one engine:
 | Step | How | Default |
 |---|---|---|
 | Schematic PDF, all pages | `kicad-cli sch export pdf` | **on** |
-| PCB PDF: copper, silkscreen + fab layers | `kicad-cli pcb export pdf --mode-multipage` | **on** |
+| PCB PDF: copper, silkscreen, fab + note layers | `kicad-cli pcb export pdf --mode-multipage` | **on** |
 | Manufacturing package | `kicad-cli` gerbers + drill + bom + pos | **on** |
 | Interactive assembly BOM | built in — reads the board file directly | **on** |
 | Interactive HTML BOM | InteractiveHtmlBom plugin | off |
