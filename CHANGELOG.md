@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 1.2.0
 
 - InteractiveHtmlBom now leaves out DNP parts. Its command line ignores the
   settings saved from the iBOM dialog and has no DNP field by default, so DNP
