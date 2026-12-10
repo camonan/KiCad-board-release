@@ -7,7 +7,7 @@ board revision, and files it in `<project>/archive/<revision>/`.
 <project>/archive/
 └── C/
     ├── 01_Documentation/     WidgetBoard_C_Schematic.pdf   (all pages)
-    │                         WidgetBoard_C_PCB.pdf         (copper + silkscreen)
+    │                         WidgetBoard_C_PCB.pdf         (copper, silk, fab, notes)
     ├── 02_Manufacturing/     WidgetBoard_C_Gerbers.zip     (gerbers + drills)
     │                         WidgetBoard_C_BOM.csv
     │                         WidgetBoard_C_Positions.csv
@@ -521,6 +521,7 @@ Write a starter one with `--write-config`.
   // empty = every copper layer plus both silkscreens
   "pcb_pdf_layers": [],
   "pcb_pdf_extra_args": ["--mode-multipage", "--include-border-title"],
+  "pcb_pdf_common_layers": ["Edge.Cuts"],
   "sch_pdf_extra_args": [],
 
   // empty = copper from the board + silks, masks, pastes, Edge.Cuts,

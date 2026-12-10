@@ -14,6 +14,10 @@
   every DNP part.
 - The board PDF is now included in `02_Manufacturing/` and the
   Manufacturing zip as a board drawing for the fab (`"manufacturing_board_pdf"`).
+- The board PDF now has a page for each drawing, comment or `User.N` layer
+  with something drawn on it at board level, so fab and assembly notes appear.
+  The board outline (`Edge.Cuts`) is printed on every page
+  (`"pcb_pdf_common_layers"`).
 
 ## 1.1.0
 

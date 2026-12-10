@@ -837,6 +837,44 @@ def silkscreen_layers(present: list[str]) -> list[str]:
     return out or ["F.Silkscreen", "B.Silkscreen"]
 
 
+NOTE_LAYER_RE = re.compile(
+    r"(Dwgs|Cmts|Eco1|Eco2)\.User|User\.(Drawings|Comments|Eco1|Eco2|\d+)")
+
+
+def note_layers_in_use(pcb_path: str | None, present: list[str]) -> list[str]:
+    """
+    Drawing, comment and User.N layers that have something drawn on them at
+    board level - where fab and assembly notes usually live. Items inside
+    footprints don't count, so a library's stray comment text doesn't add a page.
+    """
+    mod = load_assembly_module()
+    if mod is None or not pcb_path or not os.path.isfile(pcb_path):
+        return []
+    try:
+        with open(pcb_path, encoding="utf-8", errors="ignore") as fh:
+            tree = mod.parse_sexp(fh.read())
+        root = tree[0] if tree and isinstance(tree[0], list) else tree
+    except Exception:
+        return []
+    used = set()
+    for node in root[1:]:
+        if not isinstance(node, list) or not node or node[0] in (
+                "footprint", "module", "layers", "setup", "net", "zone"):
+            continue
+        lyr = mod.layer_of(node)
+        if lyr and NOTE_LAYER_RE.fullmatch(lyr):
+            used.add(lyr)
+    # board order, using whichever spelling this board's layer table uses
+    out = []
+    for name in present:
+        if name in used or any(a in used for a in LAYER_ALIASES.get(name, ())):
+            if not any(a in out for a in LAYER_ALIASES.get(name, ())):
+                out.append(name)
+    out += sorted(u for u in used if u not in out
+                  and not any(a in out for a in LAYER_ALIASES.get(u, ())))
+    return out
+
+
 # Layers offered to the fab. Anything with nothing drawn on it is pruned after
 # export, so a generous list here costs nothing.
 GERBER_CANDIDATES = [
@@ -948,9 +986,12 @@ DEFAULT_CONFIG = {
     },
 
     # --- documentation ---------------------------------------------------- #
-    # empty = every copper layer plus both silkscreens, in that order
+    # empty = every copper layer, both silkscreens, both fab layers, then any
+    # drawing/comment/User.N layer with something drawn on it
     "pcb_pdf_layers": [],
     "pcb_pdf_extra_args": ["--mode-multipage", "--include-border-title"],
+    # printed on every page of the board PDF
+    "pcb_pdf_common_layers": ["Edge.Cuts"],
     "sch_pdf_extra_args": [],
 
     # --- manufacturing ---------------------------------------------------- #
@@ -1432,9 +1473,11 @@ class ReleaseRunner:
         present = board_layers(self.p.pcb)
         pset = set(present)
         # Fab layers go in for the assembly house - they carry the drawings
-        # and notes that are deliberately kept off the silkscreen.
+        # and notes that are deliberately kept off the silkscreen. So do the
+        # drawing, comment and User.N layers, when something is drawn on them.
         fab = [l for l in ("F.Fab", "B.Fab") if _present(l, pset)]
-        return copper_layers(present) + silkscreen_layers(present) + fab
+        notes = note_layers_in_use(self.p.pcb, present)
+        return copper_layers(present) + silkscreen_layers(present) + fab + notes
 
     def step_pcb_pdf(self) -> None:
         r = StepResult("pcb_pdf", STEP_LABELS["pcb_pdf"])
@@ -1458,8 +1501,12 @@ class ReleaseRunner:
         """Export the board PDF to `out`. Returns (files, exit ok, message)."""
         layers = layers or self._pcb_pdf_layers()
         since = self._prepare(out)
-        flags = [["--output", out], ["--layers", ",".join(layers)]] \
-            + [[a] for a in self.cfg.get("pcb_pdf_extra_args") or []]
+        flags = [["--output", out], ["--layers", ",".join(layers)]]
+        common = list(self.cfg.get("pcb_pdf_common_layers") or [])
+        if common:
+            # drawn on every page, so each layer shows against the board outline
+            flags.append(["--common-layers", ",".join(common)])
+        flags += [[a] for a in self.cfg.get("pcb_pdf_extra_args") or []]
         ok, msg = self.cli.run(("pcb", "export", "pdf"), flags, self.p.pcb)
         return self._collect(out, since, "*.pdf"), ok, msg
 
