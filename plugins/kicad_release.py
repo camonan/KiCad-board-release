@@ -973,6 +973,9 @@ DEFAULT_CONFIG = {
     "bom_extra_fields": [],
     "bom_group_by": "Value,Footprint",
     "bom_exclude_dnp": True,
+    # Put the board drawing (the same PDF as 01_Documentation) in the
+    # manufacturing folder and zip, for fab and assembly houses that want one.
+    "manufacturing_board_pdf": True,
     "prune_empty_gerbers": True,
     "zip_manufacturing": True,
 
@@ -1445,14 +1448,141 @@ class ReleaseRunner:
         if self.dry:
             r.ok, r.message = True, f"(dry) {out}  [{len(layers)} pages: {', '.join(layers)}]"
             return self._record(r)
+        produced, ok, msg = self._export_board_pdf(out, layers)
+        self._judge(r, produced, ok, msg, "PDF")
+        if r.ok and not r.message:
+            r.message = f"{len(layers)} pages: {', '.join(layers)}"
+        self._record(r)
+
+    def _export_board_pdf(self, out: str, layers: list[str] | None = None) -> tuple:
+        """Export the board PDF to `out`. Returns (files, exit ok, message)."""
+        layers = layers or self._pcb_pdf_layers()
         since = self._prepare(out)
         flags = [["--output", out], ["--layers", ",".join(layers)]] \
             + [[a] for a in self.cfg.get("pcb_pdf_extra_args") or []]
         ok, msg = self.cli.run(("pcb", "export", "pdf"), flags, self.p.pcb)
-        self._judge(r, self._collect(out, since, "*.pdf"), ok, msg, "PDF")
-        if r.ok and not r.message:
-            r.message = f"{len(layers)} pages: {', '.join(layers)}"
-        self._record(r)
+        return self._collect(out, since, "*.pdf"), ok, msg
+
+    def _board_pdf_for_fab(self, dest: str) -> bool:
+        """
+        Put the board drawing in the manufacturing folder.
+
+        Reuses the PDF the board PDF step made in this run if there is one,
+        so both copies are the same file; otherwise exports it here.
+        """
+        for res in self.results:
+            if res.key == "pcb_pdf" and res.ok:
+                pdfs = [f for f in res.files
+                        if f.lower().endswith(".pdf") and os.path.isfile(f)]
+                if pdfs:
+                    self._prepare(dest)
+                    shutil.copy2(pdfs[0], dest)
+                    return True
+        produced, _, _ = self._export_board_pdf(dest)
+        return any(os.path.isfile(f) and os.path.getsize(f) > 0 for f in produced)
+
+    # ----------------------------------------------------------------- DNP #
+
+    def _dnp_refs(self) -> set:
+        """
+        Every reference marked Do-not-populate, on the board or in the schematic.
+
+        kicad-cli's --exclude-dnp only looks at one side (the BOM at the
+        schematic, positions at the board), and the fallback BOM exports drop
+        the flag altogether. Checking both here means a DNP part never reaches
+        the fab files, wherever it was ticked.
+        """
+        if hasattr(self, "_dnp_cache"):
+            return self._dnp_cache
+        refs: set = set()
+        mod = load_assembly_module()
+        if mod is not None and self.p.pcb:
+            try:
+                refs |= {f.ref for f in mod.parse_board(self.p.pcb).footprints
+                         if f.dnp and f.ref}
+            except Exception:
+                pass
+        net = self._netlist_xml()
+        if net:
+            refs |= self._netlist_dnp(net)
+        self._dnp_cache = refs
+        return refs
+
+    @staticmethod
+    def _netlist_dnp(netlist: str) -> set:
+        try:
+            import xml.etree.ElementTree as ET
+            out = set()
+            for comp in ET.parse(netlist).getroot().iter("comp"):
+                for prop in comp.iter("property"):
+                    if (prop.get("name") or "").lower() == "dnp":
+                        out.add(comp.get("ref") or "")
+            out.discard("")
+            return out
+        except Exception:
+            return set()
+
+    @staticmethod
+    def _split_refs(cell: str) -> list[str]:
+        """'R1, R2-R4,C7' -> ['R1','R2','R3','R4','C7'] (KiCad may write ranges)."""
+        refs: list[str] = []
+        for tok in re.split(r"[,;\s]+", cell or ""):
+            if not tok:
+                continue
+            m = re.fullmatch(r"([A-Za-z_#]+)(\d+)-(?:\1)?(\d+)", tok)
+            if m and int(m.group(2)) <= int(m.group(3)) \
+                    and int(m.group(3)) - int(m.group(2)) < 10000:
+                refs += [f"{m.group(1)}{n}"
+                         for n in range(int(m.group(2)), int(m.group(3)) + 1)]
+            else:
+                refs.append(tok)
+        return refs
+
+    def _strip_dnp_csv(self, path: str, what: str) -> None:
+        """Drop DNP references from a BOM or positions CSV, fixing quantities."""
+        dnp = self._dnp_refs()
+        if not dnp or not os.path.isfile(path):
+            return
+        try:
+            with open(path, newline="", encoding="utf-8-sig", errors="ignore") as fh:
+                rows = list(csv.reader(fh))
+        except Exception:
+            return
+        if len(rows) < 2:
+            return
+        head = [c.strip().lower() for c in rows[0]]
+        ref_col = next((head.index(n) for n in
+                        ("designator", "designators", "reference", "references",
+                         "ref", "refs") if n in head), -1)
+        if ref_col < 0:
+            self.log(f"      could not find the reference column in the {what} "
+                     f"to check for DNP parts")
+            return
+        qty_col = next((head.index(n) for n in ("quantity", "qty", "${quantity}")
+                        if n in head), -1)
+        keep, removed = [rows[0]], []
+        for row in rows[1:]:
+            if len(row) <= ref_col:
+                keep.append(row)
+                continue
+            refs = self._split_refs(row[ref_col])
+            gone = [x for x in refs if x in dnp]
+            if not gone:
+                keep.append(row)
+                continue
+            removed += gone
+            left = [x for x in refs if x not in dnp]
+            if not left:
+                continue
+            row[ref_col] = ",".join(left)
+            if 0 <= qty_col < len(row):
+                row[qty_col] = str(len(left))
+            keep.append(row)
+        if not removed:
+            return
+        with open(path, "w", newline="", encoding="utf-8") as fh:
+            csv.writer(fh).writerows(keep)
+        self.log(f"      DNP left out of the {what}: {', '.join(sorted(set(removed)))}")
 
     # ------------------------------------------------------- manufacturing #
 
@@ -1491,7 +1621,9 @@ class ReleaseRunner:
         if self.dry:
             r.ok = True
             r.message = (f"(dry) {mfg}  gerbers[{', '.join(layers)}] + drills "
-                         f"+ BOM.csv + positions.csv, zipped")
+                         f"+ BOM.csv + positions.csv"
+                         + (" + board PDF" if self.cfg.get("manufacturing_board_pdf", True)
+                            else "") + ", zipped")
             return self._record(r)
 
         produced: list[str] = []
@@ -1563,6 +1695,8 @@ class ReleaseRunner:
         # --- BOM ----------------------------------------------------------- #
         bom = os.path.join(mfg, base + "_BOM.csv")
         if self._export_bom(bom):
+            if self.cfg.get("bom_exclude_dnp", True):
+                self._strip_dnp_csv(bom, "BOM")
             produced.append(bom)
         else:
             problems.append("BOM could not be generated")
@@ -1570,9 +1704,21 @@ class ReleaseRunner:
         # --- positions ------------------------------------------------------ #
         pos = os.path.join(mfg, base + "_Positions.csv")
         if self._export_positions(pos):
+            if "--exclude-dnp" in (self.cfg.get("pos_extra_args") or []):
+                self._strip_dnp_csv(pos, "positions file")
             produced.append(pos)
         else:
             problems.append("positions file could not be generated")
+
+        # --- board drawing --------------------------------------------------- #
+        drawing = False
+        if self.cfg.get("manufacturing_board_pdf", True):
+            pdf = os.path.join(mfg, base + "_PCB.pdf")
+            if self._board_pdf_for_fab(pdf):
+                produced.append(pdf)
+                drawing = True
+            else:
+                problems.append("board PDF could not be generated")
 
         # --- zip the whole manufacturing folder ----------------------------- #
         if self.cfg.get("zip_manufacturing", True) and produced:
@@ -1602,7 +1748,8 @@ class ReleaseRunner:
             r.message = f"{len(kept)} layers, but: " + "; ".join(problems)
         else:
             r.ok = True
-            r.message = f"{len(kept)} layers, {len(drills)} drill file(s), BOM + positions"
+            r.message = (f"{len(kept)} layers, {len(drills)} drill file(s), BOM + positions"
+                         + (" + board PDF" if drawing else ""))
         self._record(r, produced)
 
     @staticmethod
@@ -1824,6 +1971,9 @@ class ReleaseRunner:
         schematic's fields if "Update PCB from Schematic" copied them. Handing
         it the netlist as well means the part numbers are there either way.
         """
+        if hasattr(self, "_netlist_cache"):
+            return self._netlist_cache
+        self._netlist_cache = None
         if not (self.cli and self.p.sch):
             return None
         if not self.cli.has_subcommand(("sch", "export"), "netlist"):
@@ -1836,27 +1986,12 @@ class ReleaseRunner:
         ok, _ = self.cli.run(("sch", "export", "netlist"),
                              [["--output", path], ["--format", "kicadxml"]],
                              self.p.sch, quiet_drop=True)
-        return path if (ok and os.path.isfile(path)) else None
+        self._netlist_cache = path if (ok and os.path.isfile(path)) else None
+        return self._netlist_cache
 
     def _dnp_missing_from_netlist(self, netlist: str) -> list:
         """References marked DNP on the board but not in the netlist."""
-        mod = load_assembly_module()
-        if mod is None:
-            return []
-        try:
-            board_dnp = {f.ref for f in mod.parse_board(self.p.pcb).footprints
-                         if f.dnp and f.ref}
-            if not board_dnp:
-                return []
-            import xml.etree.ElementTree as ET
-            net_dnp = set()
-            for comp in ET.parse(netlist).getroot().iter("comp"):
-                for prop in comp.iter("property"):
-                    if (prop.get("name") or "").lower() == "dnp":
-                        net_dnp.add(comp.get("ref") or "")
-            return sorted(board_dnp - net_dnp)
-        except Exception:
-            return []
+        return sorted(self._dnp_refs() - self._netlist_dnp(netlist))
 
     def _ibom_help(self, py: str, script: str) -> str:
         """iBOM's own --help, so we never pass a flag an older build lacks."""

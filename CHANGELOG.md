@@ -8,6 +8,12 @@
   (`"ibom_dnp_field"` in the config; `""` turns it off).
 - If a part is DNP on the board but not in the schematic, iBOM reads fields from
   the board instead of the schematic netlist, so that DNP is not lost.
+- DNP parts are now always left out of the manufacturing BOM and positions
+  files, whether DNP was set in the schematic or on the board. Before, a DNP
+  set only on the board stayed in the BOM, and the fallback BOM exports kept
+  every DNP part.
+- The board PDF is now included in `02_Manufacturing/` and the
+  Manufacturing zip as a board drawing for the fab (`"manufacturing_board_pdf"`).
 
 ## 1.1.0
 

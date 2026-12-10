@@ -11,6 +11,7 @@ board revision, and files it in `<project>/archive/<revision>/`.
     ├── 02_Manufacturing/     WidgetBoard_C_Gerbers.zip     (gerbers + drills)
     │                         WidgetBoard_C_BOM.csv
     │                         WidgetBoard_C_Positions.csv
+    │                         WidgetBoard_C_PCB.pdf         (board drawing)
     │                         WidgetBoard_C_Manufacturing.zip  <- send this to the fab
     ├── 03_Assembly_BOM/      WidgetBoard_C_AssemblyBOM.html
     ├── 04_Reports/           ERC.rpt, DRC.rpt              (optional)
@@ -161,6 +162,13 @@ no third-party plugin in the path:
   from the board instead so you always get one.
 * **Positions.csv** with the headers assembly houses expect
   (`Designator, Comment, Footprint, Mid X, Mid Y, Rotation, Layer`).
+* **DNP parts are left out** of the BOM and positions files, whether DNP was
+  ticked in the schematic or on the board. The log lists what was left out.
+  `"bom_exclude_dnp": false` keeps them in the BOM; removing `--exclude-dnp`
+  from `pos_extra_args` keeps them in the positions file.
+* **PCB.pdf**, the board drawing (the same file as in `01_Documentation/`), for
+  houses that want a drawing with the gerbers and BOM. Turn it off with
+  `"manufacturing_board_pdf": false`.
 * Gerbers and drills are zipped together, then the whole folder is zipped again
   as `<name>_Manufacturing.zip`, which sits in `02_Manufacturing/` alongside the
   files it contains — one attachment to send. It never nests a previous run's
