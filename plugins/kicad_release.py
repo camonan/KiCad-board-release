@@ -50,7 +50,7 @@ import subprocess
 import sys
 import zipfile
 
-__version__ = "1.2.0"
+__version__ = "1.2.1"
 APP_NAME = "Board Release"
 CONFIG_BASENAME = ".board_release.json"
 
@@ -837,6 +837,12 @@ def silkscreen_layers(present: list[str]) -> list[str]:
     return out or ["F.Silkscreen", "B.Silkscreen"]
 
 
+def _ref_sort_key(ref: str) -> tuple:
+    """R2 before R10."""
+    m = re.fullmatch(r"([^\d]*)(\d+)(.*)", ref)
+    return (m.group(1), int(m.group(2)), m.group(3)) if m else (ref, 0, "")
+
+
 NOTE_LAYER_RE = re.compile(
     r"(Dwgs|Cmts|Eco1|Eco2)\.User|User\.(Drawings|Comments|Eco1|Eco2|\d+)")
 
@@ -1541,28 +1547,42 @@ class ReleaseRunner:
         """
         if hasattr(self, "_dnp_cache"):
             return self._dnp_cache
-        refs: set = set()
+        board: set = set()
         mod = load_assembly_module()
         if mod is not None and self.p.pcb:
             try:
-                refs |= {f.ref for f in mod.parse_board(self.p.pcb).footprints
+                board = {f.ref for f in mod.parse_board(self.p.pcb).footprints
                          if f.dnp and f.ref}
             except Exception:
                 pass
         net = self._netlist_xml()
-        if net:
-            refs |= self._netlist_dnp(net)
-        self._dnp_cache = refs
-        return refs
+        sch = self._netlist_dnp(net) if net else set()
+        self._dnp_cache = board | sch
+        self._dnp_sources = (board, sch)
+        return self._dnp_cache
 
     @staticmethod
     def _netlist_dnp(netlist: str) -> set:
+        """
+        References whose Do-not-populate box is ticked in the schematic.
+
+        KiCad 8, 9 and 10 all write that flag the same way: a valueless
+        <property name="dnp"/> directly under <comp>. Everything else that can
+        look like it carries a value and must NOT count:
+          * a symbol or sheet field the user named "DNP" (any case) - sheet
+            fields are copied onto every part on that sheet;
+          * KiCad 10 variant overrides, <variants><variant><property
+            name="dnp" value="0|1"/>, where value="0" means FITTED in that
+            variant.
+        Matching any of those once marked almost every part DNP and emptied
+        the fab BOM - see the 1.2.1 changelog entry.
+        """
         try:
             import xml.etree.ElementTree as ET
             out = set()
             for comp in ET.parse(netlist).getroot().iter("comp"):
-                for prop in comp.iter("property"):
-                    if (prop.get("name") or "").lower() == "dnp":
+                for prop in comp.findall("property"):          # direct children only
+                    if prop.get("name") == "dnp" and prop.get("value") is None:
                         out.add(comp.get("ref") or "")
             out.discard("")
             return out
@@ -1585,18 +1605,59 @@ class ReleaseRunner:
                 refs.append(tok)
         return refs
 
-    def _strip_dnp_csv(self, path: str, what: str) -> None:
-        """Drop DNP references from a BOM or positions CSV, fixing quantities."""
+    @staticmethod
+    def _join_refs(refs: list[str], ranges: bool) -> str:
+        """Inverse of _split_refs. With ranges, R1,R2,R3 -> R1-R3 as KiCad writes."""
+        if not ranges:
+            return ",".join(refs)
+        out, run = [], []
+
+        def flush():
+            if len(run) > 2:
+                out.append(f"{run[0][0]}{run[0][1]}-{run[-1][0]}{run[-1][1]}")
+            else:
+                out.extend(f"{p}{n}" for p, n in run)
+            run.clear()
+
+        for r in refs:
+            m = re.fullmatch(r"([A-Za-z_#]+)(\d+)", r)
+            if not m:
+                flush()
+                out.append(r)
+                continue
+            cur = (m.group(1), int(m.group(2)))
+            if run and not (run[-1][0] == cur[0] and run[-1][1] + 1 == cur[1]):
+                flush()
+            run.append(cur)
+        flush()
+        return ",".join(out)
+
+    # Never let the DNP filter take more than this share of the parts out of a
+    # file. A real board is rarely more than a third DNP; a filter that wants
+    # to remove most of the board is misreading something, and a near-empty
+    # BOM sent to an assembly house is far worse than a DNP part left in.
+    DNP_MAX_SHARE = 0.5
+
+    def _strip_dnp_csv(self, path: str, what: str) -> str:
+        """
+        Drop DNP references from a BOM or positions CSV, fixing quantities.
+
+        kicad-cli has already applied --exclude-dnp, so this only catches what
+        it missed (DNP set on the other side, or a fallback export). Rows with
+        no DNP part are left byte-for-byte as kicad-cli wrote them, and the
+        quoting and reference ranges are kept. Returns a problem to report, or "".
+        """
         dnp = self._dnp_refs()
         if not dnp or not os.path.isfile(path):
-            return
+            return ""
         try:
             with open(path, newline="", encoding="utf-8-sig", errors="ignore") as fh:
-                rows = list(csv.reader(fh))
+                text = fh.read()
+            rows = list(csv.reader(io.StringIO(text)))
         except Exception:
-            return
+            return ""
         if len(rows) < 2:
-            return
+            return ""
         head = [c.strip().lower() for c in rows[0]]
         ref_col = next((head.index(n) for n in
                         ("designator", "designators", "reference", "references",
@@ -1604,15 +1665,19 @@ class ReleaseRunner:
         if ref_col < 0:
             self.log(f"      could not find the reference column in the {what} "
                      f"to check for DNP parts")
-            return
+            return ""
+        quoted = text.lstrip().startswith('"')
+        ranges = any(re.search(r"[A-Za-z]\d+-", r[ref_col]) for r in rows[1:]
+                     if len(r) > ref_col)
         qty_col = next((head.index(n) for n in ("quantity", "qty", "${quantity}")
                         if n in head), -1)
-        keep, removed = [rows[0]], []
+        keep, removed, total = [rows[0]], [], 0
         for row in rows[1:]:
             if len(row) <= ref_col:
                 keep.append(row)
                 continue
             refs = self._split_refs(row[ref_col])
+            total += len(refs)
             gone = [x for x in refs if x in dnp]
             if not gone:
                 keep.append(row)
@@ -1621,15 +1686,30 @@ class ReleaseRunner:
             left = [x for x in refs if x not in dnp]
             if not left:
                 continue
-            row[ref_col] = ",".join(left)
+            row[ref_col] = self._join_refs(left, ranges)
             if 0 <= qty_col < len(row):
                 row[qty_col] = str(len(left))
             keep.append(row)
         if not removed:
-            return
+            return ""
+        names = ", ".join(sorted(set(removed), key=_ref_sort_key))
+        if total and len(removed) > total * self.DNP_MAX_SHARE:
+            board, sch = getattr(self, "_dnp_sources", (set(), set()))
+            self.log(f"      NOT removing DNP parts from the {what}: that would take out "
+                     f"{len(removed)} of {total} parts, which cannot be right. "
+                     f"The {what} is left exactly as KiCad wrote it.")
+            self.log(f"        marked DNP on the board ({len(board)}): "
+                     + (", ".join(sorted(board, key=_ref_sort_key)) or "none"))
+            self.log(f"        marked DNP in the schematic ({len(sch)}): "
+                     + (", ".join(sorted(sch, key=_ref_sort_key)) or "none"))
+            return (f"DNP check skipped on the {what} - it flagged {len(removed)} of "
+                    f"{total} parts; check the log")
         with open(path, "w", newline="", encoding="utf-8") as fh:
-            csv.writer(fh).writerows(keep)
-        self.log(f"      DNP left out of the {what}: {', '.join(sorted(set(removed)))}")
+            csv.writer(fh, quoting=csv.QUOTE_ALL if quoted else csv.QUOTE_MINIMAL,
+                       lineterminator="\n" if "\r\n" not in text else "\r\n"
+                       ).writerows(keep)
+        self.log(f"      DNP left out of the {what} ({len(removed)}): {names}")
+        return ""
 
     # ------------------------------------------------------- manufacturing #
 
@@ -1743,7 +1823,9 @@ class ReleaseRunner:
         bom = os.path.join(mfg, base + "_BOM.csv")
         if self._export_bom(bom):
             if self.cfg.get("bom_exclude_dnp", True):
-                self._strip_dnp_csv(bom, "BOM")
+                why = self._strip_dnp_csv(bom, "BOM")
+                if why:
+                    problems.append(why)
             produced.append(bom)
         else:
             problems.append("BOM could not be generated")
@@ -1752,7 +1834,9 @@ class ReleaseRunner:
         pos = os.path.join(mfg, base + "_Positions.csv")
         if self._export_positions(pos):
             if "--exclude-dnp" in (self.cfg.get("pos_extra_args") or []):
-                self._strip_dnp_csv(pos, "positions file")
+                why = self._strip_dnp_csv(pos, "positions file")
+                if why:
+                    problems.append(why)
             produced.append(pos)
         else:
             problems.append("positions file could not be generated")

@@ -1,0 +1,188 @@
+"""
+Regression tests for the manufacturing outputs.
+
+Run:  python -m unittest discover -s tests
+build.py runs these before packaging, so a release cannot be built while
+any of them fail.
+
+The DNP tests exist because 1.2.0 shipped a netlist reader that treated
+every <property name="dnp"> anywhere inside a part as "do not populate".
+KiCad 10 variant overrides (value="0" means FITTED) and user fields named
+"DNP" matched, and the fab BOM went from 28 lines to 2.
+"""
+
+import os
+import sys
+import tempfile
+import unittest
+
+ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+sys.path.insert(0, os.path.join(ROOT, "plugins"))
+
+import kicad_release as k  # noqa: E402
+
+
+# A KiCad 10 style XML netlist with every way "dnp" can appear.
+NETLIST = """<?xml version="1.0" encoding="utf-8"?>
+<export version="E">
+  <components>
+    <comp ref="R1">
+      <value>10k</value>
+      <property name="Sheetname" value="Root"/>
+      <property name="dnp"/>
+    </comp>
+    <comp ref="R2">
+      <value>10k</value>
+      <!-- user field called DNP, blank: not a DNP flag -->
+      <property name="DNP" value=""/>
+    </comp>
+    <comp ref="R3">
+      <value>10k</value>
+      <!-- user field called dnp with a value: still not the flag -->
+      <property name="dnp" value="no"/>
+    </comp>
+    <comp ref="C1">
+      <value>1u</value>
+      <!-- fitted here, DNP only in a variant -->
+      <variants>
+        <variant name="Lite"><property name="dnp" value="1"/></variant>
+      </variants>
+    </comp>
+    <comp ref="C2">
+      <value>1u</value>
+      <property name="dnp"/>
+      <!-- DNP in the base design, fitted in a variant -->
+      <variants>
+        <variant name="Full"><property name="dnp" value="0"/></variant>
+      </variants>
+    </comp>
+    <comp ref="U1">
+      <value>NE5532</value>
+      <property name="exclude_from_bom"/>
+    </comp>
+  </components>
+</export>
+"""
+
+# What kicad-cli writes: everything quoted, ranges for runs of three or more.
+BOM = ('"Comment","Designator","Footprint","Quantity","MfrPN"\n'
+       '"1uF","C12-C14,C17,C19","C_0805","5","CL21B105KAFNNNE, C0805C105K3RACTU"\n'
+       '"10uH","L1,L2","L_Bourns","2","SRP1265A-100M"\n'
+       '"10k","R29-R31","R_0603","3","RC0603FR-0710KL"\n'
+       '"TPA3118D2DAPR","U1","DAP0032A","1","TPA3118D2DAPR"\n')
+
+POS = ("Designator,Comment,Footprint,Mid X,Mid Y,Rotation,Layer\n"
+       "C12,1uF,C_0805,1,1,0,Top\n"
+       "C13,1uF,C_0805,2,2,0,Top\n"
+       "L1,10uH,L_Bourns,3,3,0,Top\n"
+       "U1,TPA3118,DAP0032A,4,4,0,Top\n")
+
+
+def runner(dnp_board=(), dnp_sch=()):
+    r = object.__new__(k.ReleaseRunner)
+    r.logs = []
+    r.log = r.logs.append
+    r._dnp_cache = set(dnp_board) | set(dnp_sch)
+    r._dnp_sources = (set(dnp_board), set(dnp_sch))
+    return r
+
+
+def write(text):
+    fd, path = tempfile.mkstemp(suffix=".csv")
+    with os.fdopen(fd, "w", newline="") as fh:
+        fh.write(text)
+    return path
+
+
+def read(path):
+    with open(path, newline="") as fh:
+        return fh.read()
+
+
+class NetlistDnp(unittest.TestCase):
+    def test_only_the_real_flag_counts(self):
+        path = write(NETLIST)
+        try:
+            self.assertEqual(k.ReleaseRunner._netlist_dnp(path), {"R1", "C2"})
+        finally:
+            os.remove(path)
+
+    def test_unreadable_netlist_means_no_dnp(self):
+        path = write("<export><components><comp ref=")
+        try:
+            self.assertEqual(k.ReleaseRunner._netlist_dnp(path), set())
+        finally:
+            os.remove(path)
+
+
+class StripDnpCsv(unittest.TestCase):
+    def test_no_dnp_leaves_file_byte_identical(self):
+        for text in (BOM, POS):
+            path = write(text)
+            try:
+                self.assertEqual(runner(dnp_board={"X99"})._strip_dnp_csv(path, "BOM"), "")
+                self.assertEqual(read(path), text)
+            finally:
+                os.remove(path)
+
+    def test_removes_dnp_and_keeps_kicad_format(self):
+        path = write(BOM)
+        try:
+            self.assertEqual(runner(dnp_sch={"C13"})._strip_dnp_csv(path, "BOM"), "")
+            lines = read(path).splitlines()
+            # untouched rows are exactly as kicad-cli wrote them
+            self.assertEqual(lines[0], BOM.splitlines()[0])
+            self.assertEqual(lines[2:], BOM.splitlines()[2:])
+            # the changed row keeps quoting, fixes the quantity, keeps ranges
+            self.assertEqual(lines[1], '"1uF","C12,C14,C17,C19","C_0805","4",'
+                                       '"CL21B105KAFNNNE, C0805C105K3RACTU"')
+        finally:
+            os.remove(path)
+
+    def test_range_is_rebuilt(self):
+        path = write(BOM)
+        try:
+            runner(dnp_board={"C17"})._strip_dnp_csv(path, "BOM")
+            self.assertIn('"C12-C14,C19","C_0805","4"', read(path))
+        finally:
+            os.remove(path)
+
+    def test_row_with_only_dnp_parts_is_dropped(self):
+        path = write(BOM)
+        try:
+            runner(dnp_board={"U1"})._strip_dnp_csv(path, "BOM")
+            self.assertNotIn("TPA3118D2DAPR", read(path))
+            self.assertEqual(len(read(path).splitlines()), 4)
+        finally:
+            os.remove(path)
+
+    def test_positions_file(self):
+        path = write(POS)
+        try:
+            runner(dnp_board={"C13"})._strip_dnp_csv(path, "positions file")
+            self.assertEqual(read(path), POS.replace("C13,1uF,C_0805,2,2,0,Top\n", ""))
+        finally:
+            os.remove(path)
+
+    def test_refuses_to_empty_the_bom(self):
+        # The 1.2.0 failure: almost every part flagged DNP.
+        everything = {"C12", "C13", "C14", "C17", "C19", "R29", "R30", "R31"}
+        path = write(BOM)
+        try:
+            why = runner(dnp_sch=everything)._strip_dnp_csv(path, "BOM")
+            self.assertIn("DNP check skipped", why)
+            self.assertEqual(read(path), BOM)
+        finally:
+            os.remove(path)
+
+
+class Refs(unittest.TestCase):
+    def test_split_and_join_round_trip(self):
+        refs = k.ReleaseRunner._split_refs("C12-C14,C17, R1-R2,J5")
+        self.assertEqual(refs, ["C12", "C13", "C14", "C17", "R1", "R2", "J5"])
+        self.assertEqual(k.ReleaseRunner._join_refs(refs, True), "C12-C14,C17,R1,R2,J5")
+        self.assertEqual(k.ReleaseRunner._join_refs(refs, False), ",".join(refs))
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -1,5 +1,22 @@
 # Changelog
 
+## 1.2.1
+
+- **Fixed: the manufacturing BOM and positions files lost almost every part**
+  (1.2.0 only). The new DNP check read the schematic netlist too loosely: any
+  entry called "dnp" inside a part counted, including KiCad 10 variant
+  settings (where `value="0"` means the part *is* fitted) and ordinary fields
+  named "DNP". Nearly every part was taken out. Now only KiCad's own
+  Do-not-populate flag counts.
+- The DNP check now refuses to remove more than half the parts in a file. If
+  it would, the file is left exactly as KiCad wrote it, the step shows a
+  warning, and the log lists which parts were marked DNP on the board and in
+  the schematic.
+- Rows without a DNP part are left exactly as KiCad wrote them. 1.2.0 rewrote
+  the whole CSV, dropping KiCad's quoting and switching to Windows line endings.
+- Added regression tests (`tests/`). `build.py` runs them and will not build a
+  package if any fail, so the release workflow cannot publish a broken build.
+
 ## 1.2.0
 
 - InteractiveHtmlBom now leaves out DNP parts. Its command line ignores the
