@@ -7,10 +7,11 @@ board revision, and files it in `<project>/archive/<revision>/`.
 <project>/archive/
 └── C/
     ├── 01_Documentation/     WidgetBoard_C_Schematic.pdf   (all pages)
-    │                         WidgetBoard_C_PCB.pdf         (copper + silkscreen)
+    │                         WidgetBoard_C_PCB.pdf         (copper, silk, fab, notes)
     ├── 02_Manufacturing/     WidgetBoard_C_Gerbers.zip     (gerbers + drills)
     │                         WidgetBoard_C_BOM.csv
     │                         WidgetBoard_C_Positions.csv
+    │                         WidgetBoard_C_PCB.pdf         (board drawing)
     │                         WidgetBoard_C_Manufacturing.zip  <- send this to the fab
     ├── 03_Assembly_BOM/      WidgetBoard_C_AssemblyBOM.html
     ├── 04_Reports/           ERC.rpt, DRC.rpt              (optional)
@@ -34,7 +35,7 @@ Two front ends, one engine:
 | Step | How | Default |
 |---|---|---|
 | Schematic PDF, all pages | `kicad-cli sch export pdf` | **on** |
-| PCB PDF: copper, silkscreen + fab layers | `kicad-cli pcb export pdf --mode-multipage` | **on** |
+| PCB PDF: copper, silkscreen, fab + note layers | `kicad-cli pcb export pdf --mode-multipage` | **on** |
 | Manufacturing package | `kicad-cli` gerbers + drill + bom + pos | **on** |
 | Interactive assembly BOM | built in — reads the board file directly | **on** |
 | Interactive HTML BOM | InteractiveHtmlBom plugin | off |
@@ -161,6 +162,13 @@ no third-party plugin in the path:
   from the board instead so you always get one.
 * **Positions.csv** with the headers assembly houses expect
   (`Designator, Comment, Footprint, Mid X, Mid Y, Rotation, Layer`).
+* **DNP parts are left out** of the BOM and positions files, whether DNP was
+  ticked in the schematic or on the board. The log lists what was left out.
+  `"bom_exclude_dnp": false` keeps them in the BOM; removing `--exclude-dnp`
+  from `pos_extra_args` keeps them in the positions file.
+* **PCB.pdf**, the board drawing (the same file as in `01_Documentation/`), for
+  houses that want a drawing with the gerbers and BOM. Turn it off with
+  `"manufacturing_board_pdf": false`.
 * Gerbers and drills are zipped together, then the whole folder is zipped again
   as `<name>_Manufacturing.zip`, which sits in `02_Manufacturing/` alongside the
   files it contains — one attachment to send. It never nests a previous run's
@@ -513,6 +521,7 @@ Write a starter one with `--write-config`.
   // empty = every copper layer plus both silkscreens
   "pcb_pdf_layers": [],
   "pcb_pdf_extra_args": ["--mode-multipage", "--include-border-title"],
+  "pcb_pdf_common_layers": ["Edge.Cuts"],
   "sch_pdf_extra_args": [],
 
   // empty = copper from the board + silks, masks, pastes, Edge.Cuts,
@@ -531,6 +540,7 @@ Write a starter one with `--write-config`.
   "zip_manufacturing": true,
 
   "ibom_extra_args": ["--no-browser", "--dark-mode", "--layer-view", "FB"],
+  "ibom_dnp_field": "kicad_dnp",
   "ibom_allow_in_process": true,
   "step_extra_args": ["--subst-models", "--no-dnp"],
 

@@ -39,9 +39,27 @@ def check_syntax() -> None:
             compile(fh.read(), path, "exec")
 
 
+def run_tests() -> None:
+    """Refuse to package if any regression test fails (tests/)."""
+    import unittest
+    tests = os.path.join(ROOT, "tests")
+    if not os.path.isdir(tests):
+        return
+    suite = unittest.defaultTestLoader.discover(tests, top_level_dir=tests)
+    result = unittest.TextTestRunner(verbosity=1).run(suite)
+    if not result.wasSuccessful():
+        sys.exit("tests failed - not building the package")
+    for test, why in result.skipped:
+        print(f"SKIPPED: {test.id()} - {why}")
+    if result.skipped:
+        print("Some tests were skipped. This package has NOT been checked end to end; "
+              "install KiCad 10 (kicad-cli) and poppler (pdfinfo) to run them.")
+
+
 def build() -> str:
     ver = version()
     check_syntax()
+    run_tests()
     os.makedirs(DIST, exist_ok=True)
     out = os.path.join(DIST, f"BoardRelease-{ver}-pcm.zip")
 
