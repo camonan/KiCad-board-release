@@ -50,7 +50,7 @@ import subprocess
 import sys
 import zipfile
 
-__version__ = "1.2.1"
+__version__ = "1.2.2"
 APP_NAME = "Board Release"
 CONFIG_BASENAME = ".board_release.json"
 

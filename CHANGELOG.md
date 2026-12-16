@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 1.2.2
 
 - **Install and update from KiCad.** Every release now also publishes a KiCad
   package repository. Add
