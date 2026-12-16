@@ -26,20 +26,21 @@ env:
 
 jobs:
   release:
-    runs-on: ubuntu-latest
+    # Pinned, not ubuntu-latest: the KiCad 10 PPA must have a build for this
+    # Ubuntu release. On 26.04 it had none and apt silently installed
+    # Ubuntu's own KiCad 9, which cannot read the KiCad 10 test board.
+    runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v4
         with:
           ref: ${{ env.TAG }}
 
-      - uses: actions/setup-python@v5
-        with:
-          python-version: "3.11"
-
+      # No setup-python: the system python3 is the one KiCad's pcbnew module
+      # is installed for, and InteractiveHtmlBom needs pcbnew.
       - name: Check tag matches package version
         run: |
           tag="${TAG#v}"
-          ver=$(python -c "import json; print(json.load(open('metadata.json'))['versions'][0]['version'])")
+          ver=$(python3 -c "import json; print(json.load(open('metadata.json'))['versions'][0]['version'])")
           if [ "$tag" != "$ver" ]; then
             echo "Tag $TAG does not match package version $ver"
             exit 1
@@ -55,7 +56,12 @@ jobs:
           sudo DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends kicad poppler-utils
           git clone https://github.com/openscopeproject/InteractiveHtmlBom.git "$RUNNER_TEMP/ibom"
           git -C "$RUNNER_TEMP/ibom" checkout 8a0841d653845409f88acaaf7300b947f40773a9
-          kicad-cli version
+          ver=$(kicad-cli version)
+          echo "kicad-cli $ver"
+          case "$ver" in
+            10.*) ;;
+            *) echo "::error::Expected KiCad 10, got $ver - the KiCad 10 PPA has no build for this runner"; exit 1 ;;
+          esac
 
       - name: Build (runs every test first)
         env:
