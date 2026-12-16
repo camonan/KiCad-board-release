@@ -14,6 +14,19 @@
   the schematic.
 - Rows without a DNP part are left exactly as KiCad wrote them. 1.2.0 rewrote
   the whole CSV, dropping KiCad's quoting and switching to Windows line endings.
+- Fixed: a locked or missing board PDF could stop the manufacturing step
+  before the Manufacturing zip was rebuilt, leaving last run's zip in place.
+  The drawing is now optional to the step; the gerbers, BOM and zip are
+  always made.
+- Fixed: a board PDF left in `02_Manufacturing/` by an earlier run is removed
+  before zipping, so turning `"manufacturing_board_pdf"` off really leaves it
+  out.
+- iBOM keeps reading part fields from the schematic netlist, as in 1.1.0.
+  1.2.0 switched it to the board when a part was DNP only on the board, which
+  could lose the part-number columns. That case is now a note in the log.
+- `--dnp-field=NAME` (with `=`) in `ibom_extra_args` is respected.
+- Notes layers are only added when the board PDF is one page per layer, so a
+  KiCad 8 single-page PDF looks as it did in 1.1.0.
 - Added regression tests (`tests/`). `build.py` runs them and will not build a
   package if any fail, so the release workflow cannot publish a broken build.
 

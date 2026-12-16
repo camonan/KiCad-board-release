@@ -184,5 +184,53 @@ class Refs(unittest.TestCase):
         self.assertEqual(k.ReleaseRunner._join_refs(refs, False), ",".join(refs))
 
 
+class BoardPdfForFab(unittest.TestCase):
+    def test_copy_failure_does_not_raise(self):
+        r = runner()
+        res = k.StepResult("pcb_pdf", "Board PDF")
+        res.ok, res.files = True, [__file__ + ".pdf"]      # isfile() false
+        r.results = [res]
+        r._export_board_pdf = lambda dest: (_ for _ in ()).throw(PermissionError("locked"))
+        self.assertFalse(r._board_pdf_for_fab(os.path.join(tempfile.gettempdir(), "x.pdf")))
+        self.assertTrue(any("not added" in m for m in r.logs))
+
+    def test_same_folder_keeps_the_pdf(self):
+        fd, pdf = tempfile.mkstemp(suffix=".pdf")
+        os.write(fd, b"%PDF")
+        os.close(fd)
+        try:
+            r = runner()
+            res = k.StepResult("pcb_pdf", "Board PDF")
+            res.ok, res.files = True, [pdf]
+            r.results = [res]
+            self.assertTrue(r._board_pdf_for_fab(pdf))
+            self.assertTrue(os.path.isfile(pdf))
+        finally:
+            os.remove(pdf)
+
+
+class IbomArgs(unittest.TestCase):
+    HELP = "--dnp-field DNP_FIELD --extra-data-file F --show-fields S"
+
+    def args(self, extra):
+        r = runner()
+        r.cfg = {"ibom_extra_args": extra}
+        r.part_fields = lambda: []
+
+        class P:
+            pcb = "board.kicad_pcb"
+        r.p = P()
+        return r._ibom_args("d", "n", self.HELP, None)
+
+    def test_default_dnp_field(self):
+        a = self.args([])
+        self.assertEqual(a[a.index("--dnp-field") + 1], "kicad_dnp")
+
+    def test_user_dnp_field_wins_in_both_spellings(self):
+        for extra in (["--dnp-field", "DNP"], ["--dnp-field=DNP"], ["--use-ini"]):
+            self.assertEqual(sum(x.startswith("--dnp-field") for x in self.args(extra)),
+                             1 if extra[0] != "--use-ini" else 0, extra)
+
+
 if __name__ == "__main__":
     unittest.main()

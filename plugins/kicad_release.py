@@ -1482,7 +1482,12 @@ class ReleaseRunner:
         # and notes that are deliberately kept off the silkscreen. So do the
         # drawing, comment and User.N layers, when something is drawn on them.
         fab = [l for l in ("F.Fab", "B.Fab") if _present(l, pset)]
-        notes = note_layers_in_use(self.p.pcb, present)
+        multipage = "--mode-multipage" in (self.cfg.get("pcb_pdf_extra_args") or []) \
+            and (self.cli is None or self.cli.supports(("pcb", "export", "pdf"),
+                                                       "--mode-multipage"))
+        # one page per layer: add the notes layers. On a single overlaid page
+        # (KiCad 8) they would only clutter the drawing, as in 1.1.0.
+        notes = note_layers_in_use(self.p.pcb, present) if multipage else []
         return copper_layers(present) + silkscreen_layers(present) + fab + notes
 
     def step_pcb_pdf(self) -> None:
@@ -1523,16 +1528,23 @@ class ReleaseRunner:
         Reuses the PDF the board PDF step made in this run if there is one,
         so both copies are the same file; otherwise exports it here.
         """
-        for res in self.results:
-            if res.key == "pcb_pdf" and res.ok:
-                pdfs = [f for f in res.files
-                        if f.lower().endswith(".pdf") and os.path.isfile(f)]
-                if pdfs:
-                    self._prepare(dest)
-                    shutil.copy2(pdfs[0], dest)
-                    return True
-        produced, _, _ = self._export_board_pdf(dest)
-        return any(os.path.isfile(f) and os.path.getsize(f) > 0 for f in produced)
+        try:
+            for res in self.results:
+                if res.key == "pcb_pdf" and res.ok:
+                    pdfs = [f for f in res.files
+                            if f.lower().endswith(".pdf") and os.path.isfile(f)]
+                    if pdfs:
+                        if os.path.abspath(pdfs[0]) == os.path.abspath(dest):
+                            return True     # docs and manufacturing are one folder
+                        self._prepare(dest)
+                        shutil.copy2(pdfs[0], dest)
+                        return True
+            produced, _, _ = self._export_board_pdf(dest)
+            return any(os.path.isfile(f) and os.path.getsize(f) > 0 for f in produced)
+        except Exception as e:
+            # Never let the drawing stop the gerbers, BOM and zip from being made.
+            self.log(f"      board PDF not added to the manufacturing folder: {e}")
+            return False
 
     # ----------------------------------------------------------------- DNP #
 
@@ -1744,6 +1756,15 @@ class ReleaseRunner:
                 self.log("      removed the old top-level Manufacturing.zip")
             except OSError:
                 pass
+
+        # A board PDF from an earlier run must not ride along in the zip -
+        # whether the drawing is turned off now or comes out under another name.
+        if not self.dry and os.path.abspath(mfg) != os.path.abspath(self.sub("docs")):
+            for old in glob.glob(os.path.join(glob.escape(mfg), glob.escape(base) + "_PCB*.pdf")):
+                try:
+                    os.remove(old)
+                except OSError as e:
+                    self.log(f"      could not remove the old {os.path.basename(old)}: {e}")
 
         if self.dry:
             r.ok = True
@@ -2158,8 +2179,8 @@ class ReleaseRunner:
             if "--normalize-field-case" in help_text:
                 args.append("--normalize-field-case")
         dnp = self.cfg.get("ibom_dnp_field", "kicad_dnp")
-        if (dnp and "--dnp-field" in help_text and "--dnp-field" not in given
-                and "--use-ini" not in given):
+        user_set = any(a.split("=", 1)[0] in ("--dnp-field", "--use-ini") for a in args)
+        if dnp and "--dnp-field" in help_text and not user_set:
             args += ["--dnp-field", dnp]
         if extra_data and "--extra-data-file" not in given:
             if "--extra-data-file" in help_text:
@@ -2206,13 +2227,14 @@ class ReleaseRunner:
             self.log("      exported a netlist so iBOM can see the schematic fields")
             missed = self._dnp_missing_from_netlist(extra_data)
             if missed:
-                # iBOM takes DNP from the netlist when it is given one, so a
-                # part marked DNP only on the board would be fitted. The board
-                # is what gets built: let iBOM read the board instead.
-                self.log("      DNP on the board but not in the schematic: "
-                         + ", ".join(missed[:12]) + (" ..." if len(missed) > 12 else "")
-                         + " - iBOM will read fields from the board")
-                extra_data = self.p.pcb
+                # iBOM takes DNP from the netlist, so these show as fitted in
+                # iBOM. Swapping the netlist for the board would fix that but
+                # lose the schematic part-number columns, so just say so.
+                # (The fab BOM and positions files do leave them out.)
+                self.log("      note: DNP on the board but not in the schematic, so iBOM "
+                         "shows them fitted: " + ", ".join(missed[:12])
+                         + (" ..." if len(missed) > 12 else "")
+                         + " - run Update Schematic from PCB to fix")
 
         pys = [p for p in python_candidates(self.cli_exe) if os.path.isfile(p)]
         if self.cfg.get("kicad_python"):
