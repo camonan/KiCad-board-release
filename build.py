@@ -49,6 +49,11 @@ def run_tests() -> None:
     result = unittest.TextTestRunner(verbosity=1).run(suite)
     if not result.wasSuccessful():
         sys.exit("tests failed - not building the package")
+    for test, why in result.skipped:
+        print(f"SKIPPED: {test.id()} - {why}")
+    if result.skipped:
+        print("Some tests were skipped. This package has NOT been checked end to end; "
+              "install KiCad 10 (kicad-cli) and poppler (pdfinfo) to run them.")
 
 
 def build() -> str:

@@ -83,7 +83,6 @@ def runner(dnp_board=(), dnp_sch=()):
     r.logs = []
     r.log = r.logs.append
     r._dnp_cache = set(dnp_board) | set(dnp_sch)
-    r._dnp_sources = (set(dnp_board), set(dnp_sch))
     return r
 
 
@@ -120,7 +119,7 @@ class StripDnpCsv(unittest.TestCase):
         for text in (BOM, POS):
             path = write(text)
             try:
-                self.assertEqual(runner(dnp_board={"X99"})._strip_dnp_csv(path, "BOM"), "")
+                runner(dnp_board={"X99"})._strip_dnp_csv(path, "BOM")
                 self.assertEqual(read(path), text)
             finally:
                 os.remove(path)
@@ -128,7 +127,7 @@ class StripDnpCsv(unittest.TestCase):
     def test_removes_dnp_and_keeps_kicad_format(self):
         path = write(BOM)
         try:
-            self.assertEqual(runner(dnp_sch={"C13"})._strip_dnp_csv(path, "BOM"), "")
+            runner(dnp_sch={"C13"})._strip_dnp_csv(path, "BOM")
             lines = read(path).splitlines()
             # untouched rows are exactly as kicad-cli wrote them
             self.assertEqual(lines[0], BOM.splitlines()[0])
@@ -164,17 +163,30 @@ class StripDnpCsv(unittest.TestCase):
         finally:
             os.remove(path)
 
-    def test_refuses_to_empty_the_bom(self):
-        # The 1.2.0 failure: almost every part flagged DNP.
-        everything = {"C12", "C13", "C14", "C17", "C19", "R29", "R30", "R31"}
-        path = write(BOM)
+    def test_variant_heavy_netlist_keeps_fitted_parts(self):
+        # The 1.2.0 failure, end to end: every part carries a variant "dnp"
+        # entry and a blank user field called DNP; only C13 is really DNP.
+        comps = "".join(
+            f'<comp ref="{ref}"><property name="DNP" value=""/>'
+            f'<variants><variant name="Alt"><property name="dnp" value="0"/></variant>'
+            f'</variants>{"<property name=" + chr(34) + "dnp" + chr(34) + "/>" if ref == "C13" else ""}'
+            f'</comp>'
+            for ref in ("C12", "C13", "C14", "C17", "C19", "L1", "L2",
+                        "R29", "R30", "R31", "U1"))
+        net = write(f"<export><components>{comps}</components></export>")
+        bom = write(BOM)
         try:
-            why = runner(dnp_sch=everything)._strip_dnp_csv(path, "BOM")
-            self.assertIn("DNP check skipped", why)
-            self.assertEqual(read(path), BOM)
+            r = runner()
+            del r._dnp_cache
+            r.p = type("P", (), {"pcb": None})()
+            r._netlist_xml = lambda: net
+            self.assertEqual(r._dnp_refs(), {"C13"})
+            r._strip_dnp_csv(bom, "BOM")
+            self.assertEqual(read(bom), BOM.replace('"C12-C14,C17,C19","C_0805","5"',
+                                                    '"C12,C14,C17,C19","C_0805","4"'))
         finally:
-            os.remove(path)
-
+            os.remove(net)
+            os.remove(bom)
 
 class Refs(unittest.TestCase):
     def test_split_and_join_round_trip(self):

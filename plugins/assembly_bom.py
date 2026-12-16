@@ -484,6 +484,14 @@ def _refkey(ref: str):
     return (m.group(1), int(m.group(2) or 0)) if m else (ref, 0)
 
 
+def mark_dnp(b: Board, refs) -> None:
+    """Also treat these references as DNP (e.g. ticked DNP in the schematic only)."""
+    refs = set(refs or ())
+    for f in b.footprints:
+        if f.ref in refs:
+            f.dnp = True
+
+
 def bom_rows(b: Board, include_dnp: bool = False, extra_fields=None,
              sch_fields: dict | None = None) -> list[dict]:
     extra_fields = list(extra_fields or [])
@@ -718,10 +726,16 @@ document.addEventListener('DOMContentLoaded',()=>{
 
 def build(pcb_path: str, out_path: str, meta: dict | None = None,
           include_dnp: bool = False, dark: bool = True,
-          extra_fields=None, sch_paths=None) -> str:
-    """Parse the board and write the standalone HTML. Returns out_path."""
+          extra_fields=None, sch_paths=None, dnp_refs=None) -> str:
+    """
+    Parse the board and write the standalone HTML. Returns out_path.
+
+    dnp_refs: references that are DNP even if the board doesn't say so -
+    the board alone misses a part ticked DNP only in the schematic.
+    """
     meta = meta or {}
     b = parse_board(pcb_path)
+    mark_dnp(b, dnp_refs)
     extra_fields = list(extra_fields or [])
     sch_fields = schematic_fields_by_ref(sch_paths) if (extra_fields and sch_paths) else {}
     rows = bom_rows(b, include_dnp=include_dnp, extra_fields=extra_fields,

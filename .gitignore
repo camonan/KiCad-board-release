@@ -3,3 +3,6 @@ __pycache__/
 dist/
 .board_release.json
 .DS_Store
+
+# KiCad local settings
+*.kicad_prl

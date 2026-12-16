@@ -1570,7 +1570,6 @@ class ReleaseRunner:
         net = self._netlist_xml()
         sch = self._netlist_dnp(net) if net else set()
         self._dnp_cache = board | sch
-        self._dnp_sources = (board, sch)
         return self._dnp_cache
 
     @staticmethod
@@ -1644,32 +1643,26 @@ class ReleaseRunner:
         flush()
         return ",".join(out)
 
-    # Never let the DNP filter take more than this share of the parts out of a
-    # file. A real board is rarely more than a third DNP; a filter that wants
-    # to remove most of the board is misreading something, and a near-empty
-    # BOM sent to an assembly house is far worse than a DNP part left in.
-    DNP_MAX_SHARE = 0.5
-
-    def _strip_dnp_csv(self, path: str, what: str) -> str:
+    def _strip_dnp_csv(self, path: str, what: str) -> None:
         """
         Drop DNP references from a BOM or positions CSV, fixing quantities.
 
         kicad-cli has already applied --exclude-dnp, so this only catches what
         it missed (DNP set on the other side, or a fallback export). Rows with
         no DNP part are left byte-for-byte as kicad-cli wrote them, and the
-        quoting and reference ranges are kept. Returns a problem to report, or "".
+        quoting and reference ranges are kept.
         """
         dnp = self._dnp_refs()
         if not dnp or not os.path.isfile(path):
-            return ""
+            return
         try:
             with open(path, newline="", encoding="utf-8-sig", errors="ignore") as fh:
                 text = fh.read()
             rows = list(csv.reader(io.StringIO(text)))
         except Exception:
-            return ""
+            return
         if len(rows) < 2:
-            return ""
+            return
         head = [c.strip().lower() for c in rows[0]]
         ref_col = next((head.index(n) for n in
                         ("designator", "designators", "reference", "references",
@@ -1677,7 +1670,7 @@ class ReleaseRunner:
         if ref_col < 0:
             self.log(f"      could not find the reference column in the {what} "
                      f"to check for DNP parts")
-            return ""
+            return
         quoted = text.lstrip().startswith('"')
         ranges = any(re.search(r"[A-Za-z]\d+-", r[ref_col]) for r in rows[1:]
                      if len(r) > ref_col)
@@ -1703,25 +1696,13 @@ class ReleaseRunner:
                 row[qty_col] = str(len(left))
             keep.append(row)
         if not removed:
-            return ""
+            return
         names = ", ".join(sorted(set(removed), key=_ref_sort_key))
-        if total and len(removed) > total * self.DNP_MAX_SHARE:
-            board, sch = getattr(self, "_dnp_sources", (set(), set()))
-            self.log(f"      NOT removing DNP parts from the {what}: that would take out "
-                     f"{len(removed)} of {total} parts, which cannot be right. "
-                     f"The {what} is left exactly as KiCad wrote it.")
-            self.log(f"        marked DNP on the board ({len(board)}): "
-                     + (", ".join(sorted(board, key=_ref_sort_key)) or "none"))
-            self.log(f"        marked DNP in the schematic ({len(sch)}): "
-                     + (", ".join(sorted(sch, key=_ref_sort_key)) or "none"))
-            return (f"DNP check skipped on the {what} - it flagged {len(removed)} of "
-                    f"{total} parts; check the log")
         with open(path, "w", newline="", encoding="utf-8") as fh:
             csv.writer(fh, quoting=csv.QUOTE_ALL if quoted else csv.QUOTE_MINIMAL,
                        lineterminator="\n" if "\r\n" not in text else "\r\n"
                        ).writerows(keep)
-        self.log(f"      DNP left out of the {what} ({len(removed)}): {names}")
-        return ""
+        self.log(f"      DNP left out of the {what} ({len(removed)} of {total}): {names}")
 
     # ------------------------------------------------------- manufacturing #
 
@@ -1844,9 +1825,7 @@ class ReleaseRunner:
         bom = os.path.join(mfg, base + "_BOM.csv")
         if self._export_bom(bom):
             if self.cfg.get("bom_exclude_dnp", True):
-                why = self._strip_dnp_csv(bom, "BOM")
-                if why:
-                    problems.append(why)
+                self._strip_dnp_csv(bom, "BOM")
             produced.append(bom)
         else:
             problems.append("BOM could not be generated")
@@ -1855,9 +1834,7 @@ class ReleaseRunner:
         pos = os.path.join(mfg, base + "_Positions.csv")
         if self._export_positions(pos):
             if "--exclude-dnp" in (self.cfg.get("pos_extra_args") or []):
-                why = self._strip_dnp_csv(pos, "positions file")
-                if why:
-                    problems.append(why)
+                self._strip_dnp_csv(pos, "positions file")
             produced.append(pos)
         else:
             problems.append("positions file could not be generated")
@@ -2096,7 +2073,8 @@ class ReleaseRunner:
                             "generated": self.started.strftime("%Y-%m-%d %H:%M")},
                       include_dnp=bool(self.cfg.get("assembly_bom_include_dnp")),
                       dark=bool(self.cfg.get("assembly_bom_dark", True)),
-                      extra_fields=fields, sch_paths=self.p.all_sheets())
+                      extra_fields=fields, sch_paths=self.p.all_sheets(),
+                      dnp_refs=self._dnp_refs())
         except Exception as e:
             import traceback
             r.ok, r.message, r.detail = False, f"could not read the board: {e}", traceback.format_exc()
@@ -2104,6 +2082,7 @@ class ReleaseRunner:
 
         if os.path.isfile(out) and os.path.getsize(out) > 0:
             board = mod.parse_board(self.p.pcb)
+            mod.mark_dnp(board, self._dnp_refs())
             rows = mod.bom_rows(board, bool(self.cfg.get("assembly_bom_include_dnp")),
                                 extra_fields=fields,
                                 sch_fields=mod.schematic_fields_by_ref(self.p.all_sheets())
@@ -2261,6 +2240,12 @@ class ReleaseRunner:
         for py, script in pairs[:6]:
             self._prepare(os.path.join(dest, name + ".html"))
             help_text = self._ibom_help(py, script) if script.endswith(".py") else ""
+            if "--dest-dir" not in help_text:
+                # Without iBOM's option list we cannot tell which options it
+                # takes, so the DNP field and part-number columns are left off.
+                self.log("      WARNING: could not read InteractiveHtmlBom's options, so "
+                         "DNP parts and part-number columns are NOT applied to this "
+                         "iBOM. " + (help_text.strip().splitlines() or ["(no output)"])[-1][:160])
             args = self._ibom_args(dest, name, help_text, extra_data)
             argv = [py, script] + args if script.endswith(".py") else [script] + args
             ok, msg = self._run_tool(argv, cwd=self.p.dir, timeout=900)
