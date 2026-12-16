@@ -51,6 +51,11 @@ expected values in `tests/test_end_to_end.py`.
 
 ## Release
 
+Each release also publishes a KiCad package repository (`pcm_repo.py`):
+users add `releases/latest/download/repository.json` once and get updates.
+`pcm_repo.py --validate` checks it against KiCad's own schema; keep
+`tests/test_pcm_repo.py` passing.
+
 `python3 build.py` runs every test and refuses to package on a failure.
 The release workflow installs KiCad and sets `REQUIRE_E2E=1`, so a tag can
 only publish a package that passed end to end.

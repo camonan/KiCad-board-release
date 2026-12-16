@@ -4,6 +4,9 @@ name: Release
 #   BoardRelease-<version>-pcm.zip   a specific version, never changes
 #   BoardRelease-pcm.zip             fixed name, so this link is always the newest:
 #   https://github.com/<owner>/<repo>/releases/latest/download/BoardRelease-pcm.zip
+# plus a KiCad package repository (repository.json, packages.json,
+# resources.zip). Users add .../releases/latest/download/repository.json once
+# in Plugin and Content Manager and see every new version.
 
 on:
   push:
@@ -35,6 +38,13 @@ jobs:
         with:
           ref: ${{ env.TAG }}
 
+      # The workflow's own commit, for its tools (pcm_repo.py). When re-running
+      # an older tag this is newer than the tagged code being released.
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.sha }}
+          path: .release-tools
+
       # No setup-python: the system python3 is the one KiCad's pcbnew module
       # is installed for, and InteractiveHtmlBom needs pcbnew.
       - name: Check tag matches package version
@@ -53,7 +63,7 @@ jobs:
         run: |
           sudo add-apt-repository -y ppa:kicad/kicad-10.0-releases
           sudo apt-get update
-          sudo DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends kicad poppler-utils
+          sudo DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends kicad poppler-utils python3-jsonschema
           git clone https://github.com/openscopeproject/InteractiveHtmlBom.git "$RUNNER_TEMP/ibom"
           git -C "$RUNNER_TEMP/ibom" checkout 8a0841d653845409f88acaaf7300b947f40773a9
           ver=$(kicad-cli version)
@@ -73,14 +83,35 @@ jobs:
           cp "$versioned" "dist/$LATEST_NAME"
           ls -l dist
 
+      # The KiCad package repository: users add
+      #   https://github.com/<owner>/<repo>/releases/latest/download/repository.json
+      # once in Plugin and Content Manager -> Manage Repositories, and get
+      # every update. It lists this version plus every earlier release's
+      # package, and is checked against KiCad's own schema before publishing.
+      - name: Build the KiCad package repository
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          pkgs="$RUNNER_TEMP/pkgs"
+          mkdir -p "$pkgs"
+          cp dist/BoardRelease-*-pcm.zip "$pkgs/"
+          for tag in $(gh release list --repo "$GITHUB_REPOSITORY" --limit 100 --exclude-drafts --json tagName --jq '.[].tagName'); do
+            [ "$tag" = "$TAG" ] && continue
+            gh release download "$tag" --repo "$GITHUB_REPOSITORY" \
+              --pattern 'BoardRelease-*-pcm.zip' --dir "$pkgs" || echo "no package zip in $tag"
+          done
+          ls -l "$pkgs"
+          python3 .release-tools/pcm_repo.py --validate --repo "$GITHUB_REPOSITORY" --out dist/repo "$pkgs"/*.zip
+          ls -l dist/repo
+
       - name: Publish release
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
           if gh release view "$TAG" >/dev/null 2>&1; then
-            gh release upload "$TAG" dist/*.zip --clobber
+            gh release upload "$TAG" dist/*.zip dist/repo/* --clobber
           else
-            gh release create "$TAG" dist/*.zip \
+            gh release create "$TAG" dist/*.zip dist/repo/* \
               --title "$TAG" \
               --generate-notes
           fi
