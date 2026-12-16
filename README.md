@@ -18,8 +18,24 @@ Similar to the JLCPCB or PCBWay plugins, it automates multiple file generation t
 
 ## How to install
 
-Installation of this KiCad plugin is easy. 
-#### Quick install
+Installation of this KiCad plugin is easy.
+
+#### Recommended: add the repository once, get every update
+Add this plugin's repository to KiCad one time. After that it appears in the Plugin and Content Manager like any other add-on, and KiCad tells you when a new version is out.
+
+1. Open KiCad and select **Plugin and Content Manager**
+2. Click **Manage...** next to the repository list at the top
+3. Click **+**, paste this address, and click **OK**:
+   ```
+   https://github.com/camonan/KiCad-board-release/releases/latest/download/repository.json
+   ```
+4. Pick **Board Release (github.com/camonan/KiCad-board-release)** from the repository list
+5. Find **Board Release**, click **Install**, then **Apply Pending Changes**
+6. Restart PCB Editor if it was open
+
+To update later, open the Plugin and Content Manager, pick this repository, and click **Update** on Board Release when a new version shows. You can also install an older version from the same list.
+
+#### Quick install from a file
 Click this link to download the most up to date release package zip file. Skip to **Installing plugin in KiCad** below.
 
 [**Current plugin version**](https://github.com/camonan/KiCAD-board-release/releases/latest/download/BoardRelease-pcm.zip)
